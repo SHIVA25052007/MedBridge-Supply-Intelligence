@@ -10,6 +10,7 @@ import {
   validateDecisionReportShape,
   validateDecisionRequestBody,
   validateDeepResearchBody,
+  validateDemoLoginBody,
   validateEmbedSearchBody,
   validateInteractionId,
 } from './validation.ts';
@@ -149,3 +150,29 @@ test('localStorage hydration parsers recover safely from corrupted payloads', ()
   assert.deepEqual(parseStoredPurchaseOrders('[{"bad":true}]'), []);
   assert.deepEqual(parseStoredStringArray('["bat-amox-b", "", 12]'), ['bat-amox-b']);
 });
+
+test('validateDemoLoginBody enforces operator name bounds and normalizes role', () => {
+  assert.equal(validateDemoLoginBody(null).ok, false);
+  assert.equal(validateDemoLoginBody({ displayName: 'A' }).ok, false);
+  assert.equal(validateDemoLoginBody({ displayName: 'X'.repeat(81) }).ok, false);
+
+  const valid = validateDemoLoginBody({
+    displayName: '  Dr. Samira   Khan  ',
+    role: 'Hospital Pharmacy Lead',
+  });
+  assert.equal(valid.ok, true);
+  if (valid.ok) {
+    assert.equal(valid.displayName, 'Dr. Samira Khan');
+    assert.equal(valid.role, 'Hospital Pharmacy Lead');
+  }
+
+  const fallbackRole = validateDemoLoginBody({
+    displayName: 'Pharm. Priya Nair',
+    role: 'Injected Admin Role',
+  });
+  assert.equal(fallbackRole.ok, true);
+  if (fallbackRole.ok) {
+    assert.equal(fallbackRole.role, 'Chief Supply Pharmacist');
+  }
+});
+

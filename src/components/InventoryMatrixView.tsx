@@ -74,7 +74,7 @@ export const InventoryMatrixView: React.FC<InventoryMatrixViewProps> = ({
   const commitEdit = (batchId: string) => {
     const original = batches.find((b) => b.id === batchId);
     if (!original) return;
-    const parsedQty = Math.max(0, Math.round(Number(editQty)));
+    const parsedQty = Math.max(0, Math.min(1000000, Math.round(Number(editQty))));
     const parsedTrend = Math.max(-50, Math.min(200, Math.round(Number(editTrend))));
     if (Number.isFinite(parsedQty)) {
       onUpdateBatchQuantity(batchId, parsedQty);

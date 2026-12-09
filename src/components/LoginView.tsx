@@ -1,36 +1,68 @@
 import React, { useState } from 'react';
-import { signInWithPopup } from 'firebase/auth';
 import {
   Activity,
   AlertCircle,
   ArrowLeftRight,
+  ArrowRight,
   Lock,
   ShieldCheck,
 } from 'lucide-react';
-import { auth, googleProvider } from '../firebase';
+import { DEMO_OPERATOR_ROLES } from '../utils/validation';
 
-export const LoginView: React.FC = () => {
+export interface DemoOperator {
+  operatorId: string;
+  displayName: string;
+  role: string;
+}
+
+export interface DemoSession {
+  token: string;
+  operator: DemoOperator;
+}
+
+interface LoginViewProps {
+  onLoginSuccess: (session: DemoSession) => void;
+}
+
+export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
+  const [displayName, setDisplayName] = useState('Dr. Samira Khan');
+  const [role, setRole] = useState<string>(DEMO_OPERATOR_ROLES[0]);
   const [signingIn, setSigningIn] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleGoogleSignIn = async () => {
+  const handleDemoSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = displayName.trim();
+    if (trimmed.length < 2) {
+      setError('Please enter an operator name (at least 2 characters).');
+      return;
+    }
+
     setSigningIn(true);
     setError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      const code = (err as { code?: string })?.code;
-      if (code === 'auth/popup-closed-by-user') {
-        setError('Sign-in was canceled before completion. Please try again when ready.');
-      } else if (code === 'auth/popup-blocked') {
-        setError('Your browser blocked the sign-in popup. Please allow popups for this site and retry.');
-      } else {
-        setError(
-          err instanceof Error
-            ? err.message
-            : 'Unable to sign in with Google. Please check your connection and try again.'
-        );
+      const res = await fetch('/api/auth/demo-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          displayName: trimmed,
+          role,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.token || !data?.operator) {
+        throw new Error(data?.error || 'Unable to start demo session.');
       }
+      onLoginSuccess({
+        token: data.token,
+        operator: data.operator,
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to start demo session. Please check your connection and retry.'
+      );
     } finally {
       setSigningIn(false);
     }
@@ -54,7 +86,7 @@ export const LoginView: React.FC = () => {
             </h1>
 
             <p className="mt-3 text-sm text-slate-600 leading-relaxed">
-              Sign in to access regional multi-facility stock visibility, predictive runway forecasting, expiry-aware redistribution proposals, and verified AI supply decision support.
+              Sign in to the demo operations console to inspect regional multi-facility stock levels, forecast stockout runways, execute expiry-aware redistribution proposals, and run AI supply decision analysis.
             </p>
           </div>
 
@@ -63,10 +95,10 @@ export const LoginView: React.FC = () => {
               <ShieldCheck className="w-4 h-4 text-teal-700 mt-0.5 shrink-0" aria-hidden="true" />
               <div>
                 <div className="text-xs font-semibold text-slate-900">
-                  Verified Operator Access & Workspace Isolation
+                  Signed Operator Session & Protected AI Endpoints
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Every facility ledger, transfer authorization, and AI intelligence request is authenticated via verified identity tokens.
+                  Demo sign-in issues a server-signed HMAC session token to authorize AI decision intelligence, semantic matching, and deep supply research calls.
                 </p>
               </div>
             </div>
@@ -85,19 +117,19 @@ export const LoginView: React.FC = () => {
           </div>
         </div>
 
-        {/* Right: Sign-In Action Panel */}
+        {/* Right: Demo Sign-In Action Panel */}
         <div className="lg:col-span-5 p-8 sm:p-10 bg-slate-50/60 flex flex-col justify-center">
-          <div className="space-y-6">
+          <form onSubmit={(e) => void handleDemoSignIn(e)} className="space-y-5">
             <div>
               <div className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700">
                 <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-                Authorized Personnel Sign-In
+                Demo Operator Sign-In
               </div>
               <h2 className="mt-2 text-lg font-semibold text-slate-900">
                 Access Regional Network
               </h2>
               <p className="mt-1 text-xs text-slate-500 leading-relaxed">
-                Authenticate with your Google Workspace account to open your persisted healthcare supply workspace.
+                Enter an operator profile or use the pre-configured pharmacist credentials to launch the interactive simulation.
               </p>
             </div>
 
@@ -111,29 +143,62 @@ export const LoginView: React.FC = () => {
               </div>
             )}
 
-            <button
-              type="button"
-              disabled={signingIn}
-              onClick={() => void handleGoogleSignIn()}
-              className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 text-sm font-medium text-white bg-teal-700 rounded-md hover:bg-teal-800 disabled:opacity-60 transition-colors cursor-pointer"
-            >
-              <svg
-                className="w-4 h-4 shrink-0"
-                viewBox="0 0 24 24"
-                aria-hidden="true"
-              >
-                <path
-                  fill="currentColor"
-                  d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27 3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10 5.35 0 9.25-3.67 9.25-9.09 0-1.15-.15-1.81-.15-1.81z"
+            <div className="space-y-3.5">
+              <div>
+                <label
+                  htmlFor="demo-operator-name"
+                  className="block text-xs font-medium text-slate-700 mb-1.5"
+                >
+                  Operator Name
+                </label>
+                <input
+                  id="demo-operator-name"
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={80}
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  placeholder="Dr. Samira Khan"
                 />
-              </svg>
-              <span>{signingIn ? 'Signing in...' : 'Sign in with Google'}</span>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="demo-operator-role"
+                  className="block text-xs font-medium text-slate-700 mb-1.5"
+                >
+                  Clinical Role
+                </label>
+                <select
+                  id="demo-operator-role"
+                  value={role}
+                  onChange={(e) => setRole(e.target.value)}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                >
+                  {DEMO_OPERATOR_ROLES.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={signingIn}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-teal-700 rounded-md hover:bg-teal-800 disabled:opacity-60 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <span>{signingIn ? 'Starting Demo Session...' : 'Enter Demo Workspace'}</span>
+              <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
             </button>
 
             <p className="text-[11px] text-slate-500 leading-relaxed">
-              Protected by verified identity sessions, strict server-side authorization checks, and isolated workspace security rules.
+              Demo mode runs with pre-seeded regional facility inventory and enforces server-side session token verification on AI routes.
             </p>
-          </div>
+          </form>
         </div>
       </div>
     </div>

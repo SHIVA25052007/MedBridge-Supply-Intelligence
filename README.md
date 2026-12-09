@@ -36,12 +36,12 @@ The platform connects multi-facility inventory records, burn-rate analytics, exp
 
 ## Security & Persistence Architecture
 
-- **Authenticated Entry Gate**: Dashboard access requires Google Sign-In via Firebase Authentication (`src/components/LoginView.tsx` + `onAuthStateChanged` gate in `src/App.tsx`).
-- **Server-Side Token Verification**: All `/api/ai/*` Express routes pass through `requireFirebaseAuth` (`server.ts`), verifying Firebase ID tokens via `firebase-admin/auth` (`verifyIdToken`) and requiring `email_verified === true`.
-- **Workspace Isolation & Hardened Rules**: Each operator's inventory batches, transfer records, purchase orders, and FEFO flags are stored in Cloud Firestore under `/workspaces/{workspaceId}` and governed by strict `firestore.rules` (owner/admin access checks, schema key validation, bounded fields, server timestamps, and immutable terminal states for delivered transfers).
+- **Demo Operator Entry Gate**: Dashboard access starts at a Demo Operator Sign-In screen (`src/components/LoginView.tsx`) where users enter or choose an operator profile before entering the regional operations console (`src/App.tsx`).
+- **Signed Server Session Verification**: `POST /api/auth/demo-login` issues an HMAC-SHA256 signed session token (`server.ts`), verified via constant-time `crypto.timingSafeEqual` on `GET /api/auth/session` and all `/api/ai/*` routes (`requireDemoSessionAuth`).
+- **Validated Local Workspace Persistence**: Regional facility batches, transfer logs, purchase orders, and FEFO priority flags persist in browser storage guarded by strict runtime schema validators (`parseStoredBatches`, `parseStoredTransfers`, `parseStoredPurchaseOrders`, `parseStoredStringArray`).
 - **API & Input Hardening**:
-  - Per-user sliding-window rate limiting on AI endpoints (`60 requests/minute`).
-  - Strict request payload and schema validation (`src/utils/validation.ts`), image upload MIME/size enforcement, and URL sanitization (`http:` / `https:` only).
+  - Per-operator sliding-window rate limiting on AI endpoints (`60 requests/minute`).
+  - Strict request payload and schema validation (`src/utils/validation.ts`), image upload MIME/size enforcement, CSV formula neutralization (`sanitizeCsvCell`), and URL sanitization (`http:` / `https:` only).
   - Security response headers (`X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Resource-Policy`, `Cache-Control: no-store` on `/api`).
   - No secrets or API keys exposed in client code; Gemini requests are proxied strictly through Express.
 
@@ -51,33 +51,28 @@ The platform connects multi-facility inventory records, burn-rate analytics, exp
 
 - **Frontend**: React 19, TypeScript, Tailwind CSS v4, Lucide Icons
 - **Backend**: Node.js, Express, `@google/genai` SDK
-- **Authentication & Database**: Firebase Authentication (Google Sign-In), Cloud Firestore, `firebase-admin`
-- **Testing & Linting**: Node native test runner (`tsx --test`), TypeScript (`tsc --noEmit`), `@firebase/eslint-plugin-security-rules`
+- **Authentication**: Demo Operator Sign-In with HMAC-SHA256 signed session tokens
+- **Testing & Linting**: Node native test runner (`tsx --test`), TypeScript (`tsc --noEmit`)
 
 ---
 
 ## Project Structure
 
 ```text
-├── server.ts                          # Express server, Firebase token verification, Gemini API proxy
-├── firestore.rules                    # Hardened Cloud Firestore security rules
-├── firebase-blueprint.json            # Firestore data schema blueprint
-├── eslint.config.js                   # ESLint config for Firestore security rules auditing
+├── server.ts                          # Express server, HMAC session auth, Gemini API proxy
 ├── src/
-│   ├── App.tsx                        # Auth gate, workspace lifecycle, and main application shell
-│   ├── firebase.ts                    # Firebase client SDK, Auth, Firestore initialization
+│   ├── App.tsx                        # Session gate, workspace state, and main application shell
 │   ├── data/
 │   │   └── seedNetwork.ts             # Baseline facilities, essential medicines, and seed batches
 │   ├── types/
 │   │   └── supply.ts                  # Shared TypeScript interfaces for inventory, transfers, and AI
 │   ├── utils/
 │   │   ├── supplyIntelligence.ts      # Runway, expiry wastage, redistribution & procurement math
-│   │   ├── validation.ts              # Input, payload, URL, and storage validators
-│   │   ├── firestoreWorkspace.ts      # Atomic Firestore workspace read/write helpers
+│   │   ├── validation.ts              # Input, payload, session, URL, and storage validators
 │   │   ├── supplyIntelligence.test.ts # Unit tests for supply-chain algorithms
 │   │   └── validation.test.ts         # Unit tests for validation and security guards
 │   └── components/
-│       ├── LoginView.tsx              # Authenticated Google Sign-In landing page
+│       ├── LoginView.tsx              # Demo Operator Sign-In landing page
 │       ├── OverviewView.tsx           # Network summary KPIs, facility health cards, urgent queue
 │       ├── InventoryMatrixView.tsx    # Facility × medicine inventory grid & surge simulator
 │       ├── RedistributionView.tsx     # Redistribution proposals & transfer dispatch/delivery log
@@ -95,7 +90,6 @@ The platform connects multi-facility inventory records, burn-rate analytics, exp
 
 - Node.js 22+
 - A Gemini API key (`GEMINI_API_KEY`) for AI Intelligence features
-- Firebase project configuration in `firebase-applet-config.json` (with Google Sign-In enabled in Firebase Authentication and Cloud Firestore provisioned)
 
 ### Environment Variables
 

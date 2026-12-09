@@ -362,3 +362,38 @@ export function parseStoredStringArray(raw: string | null): string[] {
     return [];
   }
 }
+
+export const DEMO_OPERATOR_ROLES = [
+  'Chief Supply Pharmacist',
+  'Regional Network Director',
+  'Hospital Pharmacy Lead',
+] as const;
+
+export function validateDemoLoginBody(body: unknown):
+  | { ok: true; displayName: string; role: string }
+  | { ok: false; error: string } {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: false, error: 'Request body must be a JSON object.' };
+  }
+  const record = body as Record<string, unknown>;
+  const rawName = typeof record.displayName === 'string' ? record.displayName.trim() : '';
+  const displayName = rawName.replace(/\s+/g, ' ');
+  if (displayName.length < 2 || displayName.length > 80) {
+    return {
+      ok: false,
+      error: 'Operator name must be between 2 and 80 characters.',
+    };
+  }
+
+  const rawRole = typeof record.role === 'string' ? record.role.trim() : DEMO_OPERATOR_ROLES[0];
+  const allowedRole = (DEMO_OPERATOR_ROLES as readonly string[]).includes(rawRole)
+    ? rawRole
+    : DEMO_OPERATOR_ROLES[0];
+
+  return {
+    ok: true,
+    displayName,
+    role: allowedRole,
+  };
+}
+

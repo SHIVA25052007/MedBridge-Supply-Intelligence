@@ -16,6 +16,9 @@ import {
   markTransferDelivered,
 } from './supplyIntelligence.ts';
 import {
+  buildSeedBatchesForDate,
+  getTodayIsoDate,
+  isValidIsoDate,
   REFERENCE_DATE_ISO,
   SEED_BATCHES,
   SEED_FACILITIES,
@@ -312,4 +315,58 @@ test('precomputed analyses match default proposal and procurement outputs', () =
     analyses
   );
   assert.deepEqual(planA, planB);
+});
+
+test('buildSeedBatchesForDate shifts batch expiry dates symmetrically and preserves risk profile', () => {
+  assert.equal(isValidIsoDate('2026-12-09'), true);
+  assert.equal(isValidIsoDate('2026-02-30'), false);
+  assert.equal(isValidIsoDate('not-a-date'), false);
+
+  const formatted = getTodayIsoDate(new Date(2026, 3, 5)); // April 5, 2026 local
+  assert.equal(formatted, '2026-04-05');
+
+  const baseAnalyses = analyzeInventoryBatches(
+    SEED_FACILITIES,
+    SEED_MEDICINES,
+    SEED_BATCHES,
+    REFERENCE_DATE_ISO
+  );
+  const baseProposals = generateRedistributionProposals(
+    SEED_FACILITIES,
+    SEED_MEDICINES,
+    SEED_BATCHES,
+    REFERENCE_DATE_ISO,
+    baseAnalyses
+  );
+
+  for (const targetDate of ['2026-12-16', '2026-06-01']) {
+    const shiftedBatches = buildSeedBatchesForDate(targetDate);
+    assert.equal(shiftedBatches.length, SEED_BATCHES.length);
+    const shiftedAnalyses = analyzeInventoryBatches(
+      SEED_FACILITIES,
+      SEED_MEDICINES,
+      shiftedBatches,
+      targetDate
+    );
+    const shiftedProposals = generateRedistributionProposals(
+      SEED_FACILITIES,
+      SEED_MEDICINES,
+      shiftedBatches,
+      targetDate,
+      shiftedAnalyses
+    );
+    assert.deepEqual(
+      shiftedAnalyses.map((a) => ({
+        id: a.batchId,
+        daysToExpiry: a.daysToExpiry,
+        stockStatus: a.stockStatus,
+      })),
+      baseAnalyses.map((a) => ({
+        id: a.batchId,
+        daysToExpiry: a.daysToExpiry,
+        stockStatus: a.stockStatus,
+      }))
+    );
+    assert.equal(shiftedProposals.length, baseProposals.length);
+  }
 });

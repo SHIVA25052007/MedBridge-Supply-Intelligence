@@ -94,32 +94,15 @@ export async function ensureAndLoadWorkspace(
 
   if (!wsExists) {
     try {
-      const seedBatch = writeBatch(db);
-      seedBatch.set(workspaceRef, {
+      await setDoc(workspaceRef, {
         ownerId: uid,
         name: 'Regional Health Network',
         flaggedFefoLots: [],
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      for (const lot of SEED_BATCHES) {
-        const lotRef = doc(db, 'workspaces', uid, 'batches', lot.id);
-        seedBatch.set(lotRef, {
-          ...lot,
-          ownerId: uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-      await seedBatch.commit();
-      return {
-        batches: SEED_BATCHES,
-        transfers: [],
-        purchaseOrders: [],
-        flaggedFefoLots: [],
-      };
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, workspacePath);
+      handleFirestoreError(error, OperationType.CREATE, workspacePath);
     }
   }
 
@@ -151,6 +134,29 @@ export async function ensureAndLoadWorkspace(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, batchesPath);
+  }
+
+  if (batches.length === 0) {
+    try {
+      const CHUNK_SIZE = 8;
+      for (let i = 0; i < SEED_BATCHES.length; i += CHUNK_SIZE) {
+        const chunk = SEED_BATCHES.slice(i, i + CHUNK_SIZE);
+        const seedBatch = writeBatch(db);
+        for (const lot of chunk) {
+          const lotRef = doc(db, 'workspaces', uid, 'batches', lot.id);
+          seedBatch.set(lotRef, {
+            ...lot,
+            ownerId: uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await seedBatch.commit();
+      }
+      batches = SEED_BATCHES;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, batchesPath);
+    }
   }
 
   let transfers: TransferRecord[] = [];
@@ -386,45 +392,67 @@ export async function resetWorkspaceInFirestore(
 ): Promise<void> {
   const path = `workspaces/${uid}`;
   try {
-    const batchWrite = writeBatch(db);
+    const ops: Array<(wb: ReturnType<typeof writeBatch>) => void> = [];
     const seedIds = new Set(SEED_BATCHES.map((b) => b.id));
-    const existingIds = new Set(currentBatches.map((b) => b.id));
+    const currentById = new Map(currentBatches.map((b) => [b.id, b]));
 
     for (const lot of currentBatches) {
       if (!seedIds.has(lot.id)) {
-        batchWrite.delete(doc(db, 'workspaces', uid, 'batches', lot.id));
+        ops.push((wb) => wb.delete(doc(db, 'workspaces', uid, 'batches', lot.id)));
       }
     }
     for (const tr of currentTransfers) {
-      batchWrite.delete(doc(db, 'workspaces', uid, 'transfers', tr.id));
+      ops.push((wb) => wb.delete(doc(db, 'workspaces', uid, 'transfers', tr.id)));
     }
     for (const po of currentPos) {
-      batchWrite.delete(doc(db, 'workspaces', uid, 'purchaseOrders', po.id));
+      ops.push((wb) => wb.delete(doc(db, 'workspaces', uid, 'purchaseOrders', po.id)));
     }
     for (const seedLot of SEED_BATCHES) {
+      const existing = currentById.get(seedLot.id);
       const lotRef = doc(db, 'workspaces', uid, 'batches', seedLot.id);
-      if (existingIds.has(seedLot.id)) {
-        batchWrite.update(lotRef, {
-          quantity: seedLot.quantity,
-          dailyConsumptionRate: seedLot.dailyConsumptionRate,
-          consumptionTrendPct: seedLot.consumptionTrendPct,
-          incomingOrderQty: seedLot.incomingOrderQty,
-          updatedAt: serverTimestamp(),
-        });
+      if (existing) {
+        if (
+          existing.quantity !== seedLot.quantity ||
+          existing.dailyConsumptionRate !== seedLot.dailyConsumptionRate ||
+          existing.consumptionTrendPct !== seedLot.consumptionTrendPct ||
+          existing.incomingOrderQty !== seedLot.incomingOrderQty
+        ) {
+          ops.push((wb) =>
+            wb.update(lotRef, {
+              quantity: seedLot.quantity,
+              dailyConsumptionRate: seedLot.dailyConsumptionRate,
+              consumptionTrendPct: seedLot.consumptionTrendPct,
+              incomingOrderQty: seedLot.incomingOrderQty,
+              updatedAt: serverTimestamp(),
+            })
+          );
+        }
       } else {
-        batchWrite.set(lotRef, {
-          ...seedLot,
-          ownerId: uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        ops.push((wb) =>
+          wb.set(lotRef, {
+            ...seedLot,
+            ownerId: uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
       }
     }
-    batchWrite.update(doc(db, 'workspaces', uid), {
-      flaggedFefoLots: [],
-      updatedAt: serverTimestamp(),
-    });
-    await batchWrite.commit();
+    ops.push((wb) =>
+      wb.update(doc(db, 'workspaces', uid), {
+        flaggedFefoLots: [],
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    const CHUNK_SIZE = 8;
+    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+      const wb = writeBatch(db);
+      for (const applyOp of ops.slice(i, i + CHUNK_SIZE)) {
+        applyOp(wb);
+      }
+      await wb.commit();
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

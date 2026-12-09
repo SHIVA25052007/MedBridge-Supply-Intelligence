@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
   Activity,
-  AlertCircle,
   ArrowLeftRight,
   BrainCircuit,
   CalendarClock,
@@ -15,10 +13,10 @@ import {
   Table2,
   X,
 } from 'lucide-react';
-import { auth } from './firebase';
 import {
-  REFERENCE_DATE_ISO,
-  SEED_BATCHES,
+  buildSeedBatchesForDate,
+  getTodayIsoDate,
+  isValidIsoDate,
   SEED_FACILITIES,
   SEED_MEDICINES,
 } from './data/seedNetwork';
@@ -34,15 +32,11 @@ import {
   markTransferDelivered,
 } from './utils/supplyIntelligence';
 import {
-  ensureAndLoadWorkspace,
-  persistBatchUpdateToFirestore,
-  persistFefoFlagsToFirestore,
-  persistPurchaseOrderToFirestore,
-  persistTransferDeliveryToFirestore,
-  persistTransferToFirestore,
-  resetWorkspaceInFirestore,
-  upsertUserProfile,
-} from './utils/firestoreWorkspace';
+  parseStoredBatches,
+  parseStoredPurchaseOrders,
+  parseStoredStringArray,
+  parseStoredTransfers,
+} from './utils/validation';
 import type {
   Facility,
   InventoryBatch,
@@ -58,94 +52,172 @@ import { ExpiryProcurementView } from './components/ExpiryProcurementView';
 import { AiIntelligenceView } from './components/AiIntelligenceView';
 import { TransferModal } from './components/TransferModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { LoginView } from './components/LoginView';
+import { LoginView, type DemoSession } from './components/LoginView';
 
 type NavTab = 'overview' | 'matrix' | 'redistribution' | 'procurement' | 'intelligence';
 
-function getInitials(displayName: string | null, email: string | null): string {
-  const source = (displayName || email || 'OP').trim();
-  const parts = source.split(/[\s@._-]+/).filter(Boolean);
+const SESSION_STORAGE_KEY = 'medbridge_demo_token_v1';
+
+const STORAGE_KEYS = {
+  batches: 'medbridge_batches_v2',
+  transfers: 'medbridge_transfers_v1',
+  pos: 'medbridge_pos_v1',
+  fefo: 'medbridge_fefo_v1',
+  referenceDate: 'medbridge_reference_date_v1',
+};
+
+function getInitialReferenceDate(): string {
+  const stored = readRawStorage(STORAGE_KEYS.referenceDate);
+  return stored && isValidIsoDate(stored) ? stored : getTodayIsoDate();
+}
+
+function readRawStorage(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function readSessionToken(): string | null {
+  try {
+    return window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionToken(token: string | null): void {
+  try {
+    if (token) {
+      window.sessionStorage.setItem(SESSION_STORAGE_KEY, token);
+    } else {
+      window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage access errors in restricted contexts
+  }
+}
+
+function getInitials(displayName: string): string {
+  const parts = displayName.trim().split(/[\s._-]+/).filter(Boolean);
   if (parts.length >= 2) {
     return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
   }
-  return source.slice(0, 2).toUpperCase();
+  return displayName.slice(0, 2).toUpperCase() || 'OP';
 }
 
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
-  const [workspaceLoading, setWorkspaceLoading] = useState(false);
-  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+  const [session, setSession] = useState<DemoSession | null>(null);
 
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [selectedFacilityId, setSelectedFacilityId] = useState<string | null>(null);
   const [avatarError, setAvatarError] = useState(false);
 
-  const [batches, setBatches] = useState<InventoryBatch[]>(SEED_BATCHES);
-  const [transferLog, setTransferLog] = useState<TransferRecord[]>([]);
-  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderRecord[]>([]);
-  const [flaggedFefoLots, setFlaggedFefoLots] = useState<string[]>([]);
+  const [referenceDateIso, setReferenceDateIso] = useState<string>(() =>
+    getInitialReferenceDate()
+  );
+  const [batches, setBatches] = useState<InventoryBatch[]>(() =>
+    parseStoredBatches(
+      readRawStorage(STORAGE_KEYS.batches),
+      buildSeedBatchesForDate(getInitialReferenceDate())
+    )
+  );
+  const [transferLog, setTransferLog] = useState<TransferRecord[]>(() =>
+    parseStoredTransfers(readRawStorage(STORAGE_KEYS.transfers))
+  );
+  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderRecord[]>(() =>
+    parseStoredPurchaseOrders(readRawStorage(STORAGE_KEYS.pos))
+  );
+  const [flaggedFefoLots, setFlaggedFefoLots] = useState<string[]>(() =>
+    parseStoredStringArray(readRawStorage(STORAGE_KEYS.fefo))
+  );
 
   const batchesRef = useRef<InventoryBatch[]>(batches);
-  const transferLogRef = useRef<TransferRecord[]>(transferLog);
-  const purchaseOrdersRef = useRef<PurchaseOrderRecord[]>(purchaseOrders);
-  const flaggedFefoLotsRef = useRef<string[]>(flaggedFefoLots);
-
   batchesRef.current = batches;
-  transferLogRef.current = transferLog;
-  purchaseOrdersRef.current = purchaseOrders;
-  flaggedFefoLotsRef.current = flaggedFefoLots;
 
   const [modalOpen, setModalOpen] = useState(false);
   const [modalProposal, setModalProposal] = useState<RedistributionProposal | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  const loadUserWorkspace = useCallback(async (currentUser: User) => {
-    setWorkspaceLoading(true);
-    setWorkspaceError(null);
-    try {
-      await upsertUserProfile(currentUser);
-      const snapshot = await ensureAndLoadWorkspace(currentUser.uid);
-      setBatches(snapshot.batches);
-      setTransferLog(snapshot.transfers);
-      setPurchaseOrders(snapshot.purchaseOrders);
-      setFlaggedFefoLots(snapshot.flaggedFefoLots);
-    } catch {
-      setWorkspaceError(
-        'Unable to initialize your encrypted supply workspace. Please verify access permissions and try again.'
-      );
-    } finally {
-      setWorkspaceLoading(false);
-    }
+  useEffect(() => {
+    let active = true;
+    const restoreSession = async () => {
+      const savedToken = readSessionToken();
+      if (!savedToken) {
+        if (active) setAuthReady(true);
+        return;
+      }
+
+      try {
+        const res = await fetch('/api/auth/session', {
+          headers: { Authorization: `Bearer ${savedToken}` },
+        });
+        if (!res.ok) {
+          writeSessionToken(null);
+          if (active) setAuthReady(true);
+          return;
+        }
+        const data = await res.json();
+        if (active && data?.authenticated && data?.operator) {
+          setSession({ token: savedToken, operator: data.operator });
+        } else {
+          writeSessionToken(null);
+        }
+      } catch {
+        writeSessionToken(null);
+      } finally {
+        if (active) setAuthReady(true);
+      }
+    };
+
+    void restoreSession();
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
-    let active = true;
-    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
-      if (!active) return;
-      setUser(nextUser);
-      setAuthReady(true);
-      setAvatarError(false);
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.batches, JSON.stringify(batches));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [batches]);
 
-      if (nextUser) {
-        void loadUserWorkspace(nextUser);
-      } else {
-        setBatches(SEED_BATCHES);
-        setTransferLog([]);
-        setPurchaseOrders([]);
-        setFlaggedFefoLots([]);
-        setSelectedFacilityId(null);
-        setWorkspaceError(null);
-        setWorkspaceLoading(false);
-      }
-    });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.transfers, JSON.stringify(transferLog));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [transferLog]);
 
-    return () => {
-      active = false;
-      unsubscribe();
-    };
-  }, [loadUserWorkspace]);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.pos, JSON.stringify(purchaseOrders));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [purchaseOrders]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.fefo, JSON.stringify(flaggedFefoLots));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [flaggedFefoLots]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.referenceDate, referenceDateIso);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [referenceDateIso]);
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -168,9 +240,9 @@ export default function App() {
         SEED_FACILITIES,
         SEED_MEDICINES,
         batches,
-        REFERENCE_DATE_ISO
+        referenceDateIso
       ),
-    [batches]
+    [batches, referenceDateIso]
   );
 
   const proposals = useMemo(
@@ -179,10 +251,10 @@ export default function App() {
         SEED_FACILITIES,
         SEED_MEDICINES,
         batches,
-        REFERENCE_DATE_ISO,
+        referenceDateIso,
         analyses
       ),
-    [batches, analyses]
+    [batches, analyses, referenceDateIso]
   );
 
   const procurementPlan = useMemo(
@@ -192,10 +264,10 @@ export default function App() {
         SEED_MEDICINES,
         batches,
         proposals,
-        REFERENCE_DATE_ISO,
+        referenceDateIso,
         analyses
       ),
-    [batches, proposals, analyses]
+    [batches, proposals, analyses, referenceDateIso]
   );
 
   const summary = useMemo(
@@ -230,7 +302,7 @@ export default function App() {
         medicineId: params.medicineId,
         quantity: params.quantity,
         donorBatchId: params.donorBatchId,
-        referenceDateIso: REFERENCE_DATE_ISO,
+        referenceDateIso,
       });
 
       if (result.transferredQty <= 0) {
@@ -264,19 +336,8 @@ export default function App() {
           med?.name ?? 'medicine'
         } from ${fromFac?.name} to ${toFac?.name}.`
       );
-
-      if (user) {
-        void persistTransferToFirestore(
-          user.uid,
-          currentBatches,
-          result.updatedBatches,
-          record
-        ).catch(() => {
-          setToastMessage('Transfer recorded locally, but cloud sync failed.');
-        });
-      }
     },
-    [facilityMap, medicineMap, user]
+    [facilityMap, medicineMap, referenceDateIso]
   );
 
   const handleApproveProposal = useCallback(
@@ -300,34 +361,18 @@ export default function App() {
     setModalOpen(true);
   }, []);
 
-  const handleMarkTransferDelivered = useCallback(
-    (transferId: string) => {
-      setTransferLog((prev) => markTransferDelivered(prev, transferId));
-      setToastMessage(`Confirmed receipt for transfer ${transferId}.`);
-      if (user) {
-        void persistTransferDeliveryToFirestore(user.uid, transferId).catch(() => {
-          setToastMessage('Delivery updated locally, but cloud sync failed.');
-        });
-      }
-    },
-    [user]
-  );
+  const handleMarkTransferDelivered = useCallback((transferId: string) => {
+    setTransferLog((prev) => markTransferDelivered(prev, transferId));
+    setToastMessage(`Confirmed receipt for transfer ${transferId}.`);
+  }, []);
 
-  const handleToggleFefoFlag = useCallback(
-    (batchId: string) => {
-      const currentFlags = flaggedFefoLotsRef.current;
-      const nextFlags = currentFlags.includes(batchId)
-        ? currentFlags.filter((id) => id !== batchId)
-        : [...currentFlags, batchId];
-      setFlaggedFefoLots(nextFlags);
-      if (user) {
-        void persistFefoFlagsToFirestore(user.uid, nextFlags).catch(() => {
-          setToastMessage('FEFO flag updated locally, but cloud sync failed.');
-        });
-      }
-    },
-    [user]
-  );
+  const handleToggleFefoFlag = useCallback((batchId: string) => {
+    setFlaggedFefoLots((prev) =>
+      prev.includes(batchId)
+        ? prev.filter((id) => id !== batchId)
+        : [...prev, batchId]
+    );
+  }, []);
 
   const handleCreatePurchaseOrder = useCallback(
     (params: { medicine: Medicine; targetFacility: Facility; quantity: number }) => {
@@ -346,25 +391,15 @@ export default function App() {
         quantity: params.quantity,
         unitCostUsd: params.medicine.unitCostUsd,
         leadTimeDays: params.medicine.leadTimeDays,
-        referenceDateIso: REFERENCE_DATE_ISO,
+        referenceDateIso,
       });
       setBatches(nextBatches);
       setPurchaseOrders((prev) => [po, ...prev]);
       setToastMessage(
         `Purchase order ${po.id} submitted for ${po.quantity} ${po.unit} of ${po.medicineName} to ${po.targetFacilityName}.`
       );
-      if (user) {
-        void persistPurchaseOrderToFirestore(
-          user.uid,
-          currentBatches,
-          nextBatches,
-          po
-        ).catch(() => {
-          setToastMessage('Purchase order recorded locally, but cloud sync failed.');
-        });
-      }
     },
-    [user]
+    [referenceDateIso]
   );
 
   const handleSimulateConsumptionSurge = useCallback(
@@ -377,64 +412,59 @@ export default function App() {
         )
       );
       setToastMessage('Updated consumption velocity and recalculated network risk.');
-      if (user) {
-        void persistBatchUpdateToFirestore(user.uid, batchId, {
-          dailyConsumptionRate: newDailyRate,
-          consumptionTrendPct: newTrendPct,
-        }).catch(() => {
-          setToastMessage('Consumption velocity updated locally, but cloud sync failed.');
-        });
-      }
     },
-    [user]
+    []
   );
 
-  const handleUpdateBatchQuantity = useCallback(
-    (batchId: string, newQty: number) => {
-      setBatches((prev) =>
-        prev.map((b) => (b.id === batchId ? { ...b, quantity: newQty } : b))
-      );
-      if (user) {
-        void persistBatchUpdateToFirestore(user.uid, batchId, {
-          quantity: newQty,
-        }).catch(() => {
-          setToastMessage('Stock quantity updated locally, but cloud sync failed.');
-        });
-      }
-    },
-    [user]
-  );
+  const handleUpdateBatchQuantity = useCallback((batchId: string, newQty: number) => {
+    setBatches((prev) =>
+      prev.map((b) => (b.id === batchId ? { ...b, quantity: newQty } : b))
+    );
+  }, []);
+
+  const handleReferenceDateChange = useCallback((nextIso: string) => {
+    if (!isValidIsoDate(nextIso)) return;
+    setReferenceDateIso(nextIso);
+    setToastMessage(`Planning reference date updated to ${nextIso}.`);
+  }, []);
+
+  const handleResetToToday = useCallback(() => {
+    const today = getTodayIsoDate();
+    setReferenceDateIso(today);
+    setToastMessage(`Planning reference date reset to today (${today}).`);
+  }, []);
 
   const handleResetDemo = useCallback(() => {
-    const prevBatches = batchesRef.current;
-    const prevTransfers = transferLogRef.current;
-    const prevPos = purchaseOrdersRef.current;
-
-    setBatches(SEED_BATCHES);
+    const today = getTodayIsoDate();
+    setReferenceDateIso(today);
+    setBatches(buildSeedBatchesForDate(today));
     setTransferLog([]);
     setPurchaseOrders([]);
     setFlaggedFefoLots([]);
     setSelectedFacilityId(null);
-    setToastMessage('Restored baseline regional inventory and cleared transfer history.');
+    setToastMessage(
+      `Restored baseline regional inventory for ${today} and cleared transfer history.`
+    );
+  }, []);
 
-    if (user) {
-      void resetWorkspaceInFirestore(user.uid, prevBatches, prevTransfers, prevPos).catch(() => {
-        setToastMessage('Workspace reset locally, but cloud sync failed.');
-      });
-    }
-  }, [user]);
+  const handleLoginSuccess = useCallback((nextSession: DemoSession) => {
+    writeSessionToken(nextSession.token);
+    setSession(nextSession);
+    setAvatarError(false);
+  }, []);
 
-  const handleSignOut = useCallback(async () => {
+  const handleSignOut = useCallback(() => {
     setMobileMenuOpen(false);
-    await signOut(auth);
+    writeSessionToken(null);
+    setSession(null);
   }, []);
 
   const getAuthToken = useCallback(async () => {
-    if (!user) {
-      throw new Error('Authentication required. Please sign in again.');
+    if (!session?.token) {
+      throw new Error('Demo session required. Please sign in again.');
     }
-    return user.getIdToken();
-  }, [user]);
+    return session.token;
+  }, [session]);
 
   const navItems: Array<{ id: NavTab; label: string; icon: typeof LayoutGrid; count?: number }> = [
     { id: 'overview', label: 'Overview', icon: LayoutGrid },
@@ -462,66 +492,24 @@ export default function App() {
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
         <div className="flex items-center gap-3 text-sm font-medium text-slate-600">
           <Loader2 className="w-5 h-5 text-teal-700 animate-spin" aria-hidden="true" />
-          <span>Verifying security session...</span>
+          <span>Checking demo session...</span>
         </div>
       </div>
     );
   }
 
-  if (!user) {
+  if (!session) {
     return (
       <ErrorBoundary>
-        <LoginView />
+        <LoginView onLoginSuccess={handleLoginSuccess} />
       </ErrorBoundary>
     );
   }
 
-  if (workspaceLoading) {
-    return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="flex items-center gap-3 text-sm font-medium text-slate-600">
-          <Loader2 className="w-5 h-5 text-teal-700 animate-spin" aria-hidden="true" />
-          <span>Loading regional inventory workspace...</span>
-        </div>
-      </div>
-    );
-  }
-
-  if (workspaceError) {
-    return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-white border border-slate-200 rounded-lg p-6 space-y-4">
-          <div className="flex items-start gap-3">
-            <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
-            <div>
-              <h1 className="text-sm font-semibold text-slate-900">Workspace Initialization Failed</h1>
-              <p className="text-xs text-slate-600 mt-1">{workspaceError}</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => void loadUserWorkspace(user)}
-              className="px-3.5 py-2 text-xs font-medium text-white bg-teal-700 rounded-md hover:bg-teal-800 cursor-pointer"
-            >
-              Retry Connection
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleSignOut()}
-              className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 rounded-md hover:bg-slate-200 cursor-pointer"
-            >
-              Sign Out
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  const operatorName = user.displayName?.trim() || 'Authorized Operator';
-  const operatorEmail = user.email || 'Verified Session';
-  const operatorInitials = getInitials(user.displayName, user.email);
+  const operatorName = session.operator.displayName;
+  const operatorRole = session.operator.role;
+  const operatorInitials = getInitials(operatorName);
+  const todayIso = getTodayIsoDate();
 
   return (
     <ErrorBoundary>
@@ -576,12 +564,12 @@ export default function App() {
             })}
           </nav>
 
-          {/* Sidebar Footer: Authenticated Operator Profile, Reset & Sign Out */}
+          {/* Sidebar Footer: Demo Operator Profile, Reset & Sign Out */}
           <div className="p-4 border-t border-slate-200 space-y-2.5">
             <div className="flex items-center gap-3">
-              {user.photoURL && !avatarError ? (
+              {!avatarError ? (
                 <img
-                  src={user.photoURL}
+                  src="/src/assets/images/avatar_supply_director_1796803659059.jpg"
                   alt={operatorName}
                   referrerPolicy="no-referrer"
                   onError={() => setAvatarError(true)}
@@ -597,7 +585,7 @@ export default function App() {
                   {operatorName}
                 </div>
                 <div className="text-[11px] text-slate-500 truncate">
-                  {operatorEmail}
+                  {operatorRole}
                 </div>
               </div>
             </div>
@@ -613,7 +601,7 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => void handleSignOut()}
+              onClick={handleSignOut}
               className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-red-50 hover:text-red-700 hover:border-red-200 transition-colors whitespace-nowrap cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
@@ -688,12 +676,12 @@ export default function App() {
                     {operatorName}
                   </div>
                   <div className="text-[11px] text-slate-500 truncate">
-                    {operatorEmail}
+                    {operatorRole}
                   </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => void handleSignOut()}
+                  onClick={handleSignOut}
                   className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-red-50 hover:text-red-700 hover:border-red-200 transition-colors whitespace-nowrap cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
@@ -707,7 +695,7 @@ export default function App() {
         {/* Main Content Shell */}
         <div className="flex-1 flex flex-col min-w-0">
           {/* Top Context Bar */}
-          <header className="h-14 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-30">
+          <header className="min-h-14 py-2 bg-white border-b border-slate-200 px-4 sm:px-6 flex flex-wrap items-center justify-between gap-2.5 sm:gap-4 sticky top-0 z-30">
             <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
@@ -731,16 +719,44 @@ export default function App() {
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setModalProposal(null);
-                setModalOpen(true);
-              }}
-              className="px-3.5 py-2 text-xs font-medium text-white bg-teal-700 rounded-md hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              New Transfer Proposal
-            </button>
+            <div className="flex items-center gap-2 sm:gap-3 ml-auto flex-wrap justify-end">
+              <div className="flex items-center gap-1.5 border border-slate-200 rounded-md bg-slate-50 px-2.5 py-1.5">
+                <label
+                  htmlFor="reference-date-input"
+                  className="text-[11px] font-medium text-slate-500 hidden sm:inline whitespace-nowrap"
+                >
+                  As of
+                </label>
+                <input
+                  id="reference-date-input"
+                  type="date"
+                  aria-label="Simulation reference date"
+                  value={referenceDateIso}
+                  onChange={(e) => handleReferenceDateChange(e.target.value)}
+                  className="text-xs font-mono tabular-nums text-slate-800 bg-transparent border-0 focus:outline-none focus:ring-0 cursor-pointer"
+                />
+                {referenceDateIso !== todayIso && (
+                  <button
+                    type="button"
+                    onClick={handleResetToToday}
+                    className="text-[11px] font-medium text-teal-700 hover:text-teal-900 pl-1.5 border-l border-slate-200 whitespace-nowrap cursor-pointer"
+                  >
+                    Today
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setModalProposal(null);
+                  setModalOpen(true);
+                }}
+                className="px-3 sm:px-3.5 py-2 text-xs font-medium text-white bg-teal-700 rounded-md hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                New Transfer Proposal
+              </button>
+            </div>
           </header>
 
           {/* Action Toast */}

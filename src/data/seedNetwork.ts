@@ -2,6 +2,46 @@ import type { Facility, InventoryBatch, Medicine } from '../types/supply.ts';
 
 export const REFERENCE_DATE_ISO = '2026-12-09';
 
+const MS_PER_DAY = 86_400_000;
+
+export function isValidIsoDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+  const timestamp = Date.parse(`${value}T00:00:00Z`);
+  if (!Number.isFinite(timestamp)) {
+    return false;
+  }
+  return new Date(timestamp).toISOString().slice(0, 10) === value;
+}
+
+export function getTodayIsoDate(now: Date = new Date()): string {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function buildSeedBatchesForDate(referenceDateIso: string): InventoryBatch[] {
+  const targetIso = isValidIsoDate(referenceDateIso) ? referenceDateIso : REFERENCE_DATE_ISO;
+  const anchorMs = Date.parse(`${REFERENCE_DATE_ISO}T00:00:00Z`);
+  const targetMs = Date.parse(`${targetIso}T00:00:00Z`);
+  const offsetDays = Math.round((targetMs - anchorMs) / MS_PER_DAY);
+  const offsetMs = offsetDays * MS_PER_DAY;
+
+  return SEED_BATCHES.map((batch) => {
+    if (offsetMs === 0) {
+      return { ...batch };
+    }
+    const batchExpiryMs = Date.parse(`${batch.expiryDate}T00:00:00Z`);
+    const shiftedExpiry = new Date(batchExpiryMs + offsetMs).toISOString().slice(0, 10);
+    return {
+      ...batch,
+      expiryDate: shiftedExpiry,
+    };
+  });
+}
+
 export const SEED_FACILITIES: Facility[] = [
   {
     id: 'fac-a',
