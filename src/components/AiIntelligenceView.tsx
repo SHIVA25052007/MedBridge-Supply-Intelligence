@@ -29,6 +29,7 @@ interface AiIntelligenceViewProps {
   proposals: RedistributionProposal[];
   procurementPlan: ProcurementRecommendation[];
   onNavigateTab: (tab: 'overview' | 'matrix' | 'redistribution' | 'procurement' | 'intelligence') => void;
+  getAuthToken: () => Promise<string>;
 }
 
 const DECISION_PRESETS = [
@@ -58,6 +59,7 @@ export const AiIntelligenceView: React.FC<AiIntelligenceViewProps> = ({
   proposals,
   procurementPlan,
   onNavigateTab,
+  getAuthToken,
 }) => {
   const [activeTool, setActiveTool] = useState<'decision' | 'search' | 'research'>('decision');
 
@@ -158,9 +160,13 @@ export const AiIntelligenceView: React.FC<AiIntelligenceViewProps> = ({
         immediateProcurement: procurementPlan.filter((p) => p.urgency === 'Immediate'),
       };
 
+      const token = await getAuthToken();
       const res = await fetch('/api/ai/decision-intelligence', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
         signal: controller.signal,
         body: JSON.stringify({
           question: decisionQuestion.trim(),
@@ -248,9 +254,13 @@ export const AiIntelligenceView: React.FC<AiIntelligenceViewProps> = ({
         })),
       ];
 
+      const token = await getAuthToken();
       const res = await fetch('/api/ai/embed-search', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
         signal: controller.signal,
         body: JSON.stringify({
           query: searchQuery.trim(),
@@ -279,9 +289,15 @@ export const AiIntelligenceView: React.FC<AiIntelligenceViewProps> = ({
     controller: AbortController
   ) => {
     try {
+      const token = await getAuthToken();
       const res = await fetch(
         `/api/ai/deep-research/${encodeURIComponent(interactionId)}`,
-        { signal: controller.signal }
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+          signal: controller.signal,
+        }
       );
       const data = await res.json();
       if (!res.ok) {
@@ -334,9 +350,13 @@ export const AiIntelligenceView: React.FC<AiIntelligenceViewProps> = ({
     }
 
     try {
+      const token = await getAuthToken();
       const res = await fetch('/api/ai/deep-research', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
         signal: controller.signal,
         body: JSON.stringify({
           topic: promptToSend,

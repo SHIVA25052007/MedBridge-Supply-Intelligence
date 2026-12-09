@@ -1,0 +1,360 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated operator private profile with verified identity metadata.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 256
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Registry of network administrators authorized for cross-workspace oversight.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 256
+        },
+        "grantedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "grantedAt"]
+    },
+    "SupplyWorkspace": {
+      "title": "SupplyWorkspace",
+      "description": "Regional healthcare supply network workspace owned by an authenticated operator.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "flaggedFefoLots": {
+          "type": "array",
+          "description": "Bounded list of batch IDs flagged for FEFO priority dispensing."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "name", "flaggedFefoLots", "createdAt", "updatedAt"]
+    },
+    "InventoryBatch": {
+      "title": "InventoryBatch",
+      "description": "Facility medicine inventory lot with burn rate, trend, expiry, and incoming stock.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "facilityId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "medicineId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lotNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "dailyConsumptionRate": {
+          "type": "number"
+        },
+        "consumptionTrendPct": {
+          "type": "number"
+        },
+        "expiryDate": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "incomingOrderQty": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "facilityId",
+        "medicineId",
+        "lotNumber",
+        "quantity",
+        "dailyConsumptionRate",
+        "consumptionTrendPct",
+        "expiryDate",
+        "incomingOrderQty",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TransferRecord": {
+      "title": "TransferRecord",
+      "description": "Authorized inter-facility stock transfer audit record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "proposalId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "medicineId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "medicineName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "unit": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "fromFacilityId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "fromFacilityName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "toFacilityId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "toFacilityName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "lotNumber": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Dispatched", "Delivered"]
+        },
+        "estimatedSavingsUsd": {
+          "type": "number"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "medicineId",
+        "medicineName",
+        "unit",
+        "fromFacilityId",
+        "fromFacilityName",
+        "toFacilityId",
+        "toFacilityName",
+        "quantity",
+        "lotNumber",
+        "status",
+        "estimatedSavingsUsd",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PurchaseOrderRecord": {
+      "title": "PurchaseOrderRecord",
+      "description": "External supplier replenishment purchase order record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "medicineId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "medicineName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "unit": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "targetFacilityId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "targetFacilityName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "estimatedCostUsd": {
+          "type": "number"
+        },
+        "leadTimeDays": {
+          "type": "number"
+        },
+        "expectedArrivalDate": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Submitted", "In Transit"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "medicineId",
+        "medicineName",
+        "unit",
+        "targetFacilityId",
+        "targetFacilityName",
+        "quantity",
+        "estimatedCostUsd",
+        "leadTimeDays",
+        "expectedArrivalDate",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private operator profile isolated per authenticated UID."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminMember" },
+      "description": "Authorized network administrators registry."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/SupplyWorkspace" },
+      "description": "Regional supply network workspace metadata and FEFO lot flags."
+    },
+    "/workspaces/{workspaceId}/batches/{batchId}": {
+      "schema": { "$ref": "#/entities/InventoryBatch" },
+      "description": "Active medicine inventory lots within a supply workspace."
+    },
+    "/workspaces/{workspaceId}/transfers/{transferId}": {
+      "schema": { "$ref": "#/entities/TransferRecord" },
+      "description": "Inter-facility redistribution transfer audit trail."
+    },
+    "/workspaces/{workspaceId}/purchaseOrders/{poId}": {
+      "schema": { "$ref": "#/entities/PurchaseOrderRecord" },
+      "description": "External procurement purchase orders within a supply workspace."
+    }
+  }
+}

@@ -1,16 +1,21 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
   Activity,
+  AlertCircle,
   ArrowLeftRight,
   BrainCircuit,
   CalendarClock,
   CheckCircle2,
   LayoutGrid,
+  Loader2,
+  LogOut,
   Menu,
   RotateCcw,
   Table2,
   X,
 } from 'lucide-react';
+import { auth } from './firebase';
 import {
   REFERENCE_DATE_ISO,
   SEED_BATCHES,
@@ -29,11 +34,15 @@ import {
   markTransferDelivered,
 } from './utils/supplyIntelligence';
 import {
-  parseStoredBatches,
-  parseStoredPurchaseOrders,
-  parseStoredStringArray,
-  parseStoredTransfers,
-} from './utils/validation';
+  ensureAndLoadWorkspace,
+  persistBatchUpdateToFirestore,
+  persistFefoFlagsToFirestore,
+  persistPurchaseOrderToFirestore,
+  persistTransferDeliveryToFirestore,
+  persistTransferToFirestore,
+  resetWorkspaceInFirestore,
+  upsertUserProfile,
+} from './utils/firestoreWorkspace';
 import type {
   Facility,
   InventoryBatch,
@@ -49,78 +58,94 @@ import { ExpiryProcurementView } from './components/ExpiryProcurementView';
 import { AiIntelligenceView } from './components/AiIntelligenceView';
 import { TransferModal } from './components/TransferModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { LoginView } from './components/LoginView';
 
 type NavTab = 'overview' | 'matrix' | 'redistribution' | 'procurement' | 'intelligence';
 
-const STORAGE_KEYS = {
-  batches: 'medbridge_batches_v1',
-  transfers: 'medbridge_transfers_v1',
-  pos: 'medbridge_pos_v1',
-  fefo: 'medbridge_fefo_v1',
-};
-
-function readRawStorage(key: string): string | null {
-  try {
-    return window.localStorage.getItem(key);
-  } catch {
-    return null;
+function getInitials(displayName: string | null, email: string | null): string {
+  const source = (displayName || email || 'OP').trim();
+  const parts = source.split(/[\s@._-]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
   }
+  return source.slice(0, 2).toUpperCase();
 }
 
 export default function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [workspaceLoading, setWorkspaceLoading] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [selectedFacilityId, setSelectedFacilityId] = useState<string | null>(null);
   const [avatarError, setAvatarError] = useState(false);
 
-  const [batches, setBatches] = useState<InventoryBatch[]>(() =>
-    parseStoredBatches(readRawStorage(STORAGE_KEYS.batches), SEED_BATCHES)
-  );
-  const [transferLog, setTransferLog] = useState<TransferRecord[]>(() =>
-    parseStoredTransfers(readRawStorage(STORAGE_KEYS.transfers))
-  );
-  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderRecord[]>(() =>
-    parseStoredPurchaseOrders(readRawStorage(STORAGE_KEYS.pos))
-  );
-  const [flaggedFefoLots, setFlaggedFefoLots] = useState<string[]>(() =>
-    parseStoredStringArray(readRawStorage(STORAGE_KEYS.fefo))
-  );
+  const [batches, setBatches] = useState<InventoryBatch[]>(SEED_BATCHES);
+  const [transferLog, setTransferLog] = useState<TransferRecord[]>([]);
+  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderRecord[]>([]);
+  const [flaggedFefoLots, setFlaggedFefoLots] = useState<string[]>([]);
+
+  const batchesRef = useRef<InventoryBatch[]>(batches);
+  const transferLogRef = useRef<TransferRecord[]>(transferLog);
+  const purchaseOrdersRef = useRef<PurchaseOrderRecord[]>(purchaseOrders);
+  const flaggedFefoLotsRef = useRef<string[]>(flaggedFefoLots);
+
+  batchesRef.current = batches;
+  transferLogRef.current = transferLog;
+  purchaseOrdersRef.current = purchaseOrders;
+  flaggedFefoLotsRef.current = flaggedFefoLots;
 
   const [modalOpen, setModalOpen] = useState(false);
   const [modalProposal, setModalProposal] = useState<RedistributionProposal | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  useEffect(() => {
+  const loadUserWorkspace = useCallback(async (currentUser: User) => {
+    setWorkspaceLoading(true);
+    setWorkspaceError(null);
     try {
-      window.localStorage.setItem(STORAGE_KEYS.batches, JSON.stringify(batches));
+      await upsertUserProfile(currentUser);
+      const snapshot = await ensureAndLoadWorkspace(currentUser.uid);
+      setBatches(snapshot.batches);
+      setTransferLog(snapshot.transfers);
+      setPurchaseOrders(snapshot.purchaseOrders);
+      setFlaggedFefoLots(snapshot.flaggedFefoLots);
     } catch {
-      // Ignore storage quota errors
+      setWorkspaceError(
+        'Unable to initialize your encrypted supply workspace. Please verify access permissions and try again.'
+      );
+    } finally {
+      setWorkspaceLoading(false);
     }
-  }, [batches]);
+  }, []);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_KEYS.transfers, JSON.stringify(transferLog));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [transferLog]);
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      if (!active) return;
+      setUser(nextUser);
+      setAuthReady(true);
+      setAvatarError(false);
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_KEYS.pos, JSON.stringify(purchaseOrders));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [purchaseOrders]);
+      if (nextUser) {
+        void loadUserWorkspace(nextUser);
+      } else {
+        setBatches(SEED_BATCHES);
+        setTransferLog([]);
+        setPurchaseOrders([]);
+        setFlaggedFefoLots([]);
+        setSelectedFacilityId(null);
+        setWorkspaceError(null);
+        setWorkspaceLoading(false);
+      }
+    });
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_KEYS.fefo, JSON.stringify(flaggedFefoLots));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [flaggedFefoLots]);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [loadUserWorkspace]);
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -198,50 +223,60 @@ export default function App() {
       estimatedSavingsUsd: number;
       notes: string;
     }) => {
-      setBatches((currentBatches) => {
-        const result = applyTransferToBatches(currentBatches, {
-          fromFacilityId: params.fromFacilityId,
-          toFacilityId: params.toFacilityId,
-          medicineId: params.medicineId,
-          quantity: params.quantity,
-          donorBatchId: params.donorBatchId,
-          referenceDateIso: REFERENCE_DATE_ISO,
-        });
-
-        if (result.transferredQty <= 0) {
-          setToastMessage('Transfer could not be executed: insufficient donor stock.');
-          return currentBatches;
-        }
-
-        const fromFac = facilityMap.get(params.fromFacilityId);
-        const toFac = facilityMap.get(params.toFacilityId);
-        const med = medicineMap.get(params.medicineId);
-
-        const record = createTransferRecord({
-          proposalId: params.proposalId,
-          medicineId: params.medicineId,
-          medicineName: med?.name ?? params.medicineId,
-          unit: med?.unit ?? 'units',
-          fromFacilityId: params.fromFacilityId,
-          fromFacilityName: fromFac?.name ?? params.fromFacilityId,
-          toFacilityId: params.toFacilityId,
-          toFacilityName: toFac?.name ?? params.toFacilityId,
-          quantity: result.transferredQty,
-          lotNumber: result.lotNumber,
-          estimatedSavingsUsd: params.estimatedSavingsUsd,
-          notes: params.notes,
-        });
-
-        setTransferLog((prev) => [record, ...prev]);
-        setToastMessage(
-          `Dispatched ${result.transferredQty} ${med?.unit ?? 'units'} of ${
-            med?.name ?? 'medicine'
-          } from ${fromFac?.name} to ${toFac?.name}.`
-        );
-        return result.updatedBatches;
+      const currentBatches = batchesRef.current;
+      const result = applyTransferToBatches(currentBatches, {
+        fromFacilityId: params.fromFacilityId,
+        toFacilityId: params.toFacilityId,
+        medicineId: params.medicineId,
+        quantity: params.quantity,
+        donorBatchId: params.donorBatchId,
+        referenceDateIso: REFERENCE_DATE_ISO,
       });
+
+      if (result.transferredQty <= 0) {
+        setToastMessage('Transfer could not be executed: insufficient donor stock.');
+        return;
+      }
+
+      const fromFac = facilityMap.get(params.fromFacilityId);
+      const toFac = facilityMap.get(params.toFacilityId);
+      const med = medicineMap.get(params.medicineId);
+
+      const record = createTransferRecord({
+        proposalId: params.proposalId,
+        medicineId: params.medicineId,
+        medicineName: med?.name ?? params.medicineId,
+        unit: med?.unit ?? 'units',
+        fromFacilityId: params.fromFacilityId,
+        fromFacilityName: fromFac?.name ?? params.fromFacilityId,
+        toFacilityId: params.toFacilityId,
+        toFacilityName: toFac?.name ?? params.toFacilityId,
+        quantity: result.transferredQty,
+        lotNumber: result.lotNumber,
+        estimatedSavingsUsd: params.estimatedSavingsUsd,
+        notes: params.notes,
+      });
+
+      setBatches(result.updatedBatches);
+      setTransferLog((prev) => [record, ...prev]);
+      setToastMessage(
+        `Dispatched ${result.transferredQty} ${med?.unit ?? 'units'} of ${
+          med?.name ?? 'medicine'
+        } from ${fromFac?.name} to ${toFac?.name}.`
+      );
+
+      if (user) {
+        void persistTransferToFirestore(
+          user.uid,
+          currentBatches,
+          result.updatedBatches,
+          record
+        ).catch(() => {
+          setToastMessage('Transfer recorded locally, but cloud sync failed.');
+        });
+      }
     },
-    [facilityMap, medicineMap]
+    [facilityMap, medicineMap, user]
   );
 
   const handleApproveProposal = useCallback(
@@ -265,28 +300,43 @@ export default function App() {
     setModalOpen(true);
   }, []);
 
-  const handleMarkTransferDelivered = useCallback((transferId: string) => {
-    setTransferLog((prev) => markTransferDelivered(prev, transferId));
-    setToastMessage(`Confirmed receipt for transfer ${transferId}.`);
-  }, []);
+  const handleMarkTransferDelivered = useCallback(
+    (transferId: string) => {
+      setTransferLog((prev) => markTransferDelivered(prev, transferId));
+      setToastMessage(`Confirmed receipt for transfer ${transferId}.`);
+      if (user) {
+        void persistTransferDeliveryToFirestore(user.uid, transferId).catch(() => {
+          setToastMessage('Delivery updated locally, but cloud sync failed.');
+        });
+      }
+    },
+    [user]
+  );
 
-  const handleToggleFefoFlag = useCallback((batchId: string) => {
-    setFlaggedFefoLots((prev) =>
-      prev.includes(batchId)
-        ? prev.filter((id) => id !== batchId)
-        : [...prev, batchId]
-    );
-  }, []);
+  const handleToggleFefoFlag = useCallback(
+    (batchId: string) => {
+      const currentFlags = flaggedFefoLotsRef.current;
+      const nextFlags = currentFlags.includes(batchId)
+        ? currentFlags.filter((id) => id !== batchId)
+        : [...currentFlags, batchId];
+      setFlaggedFefoLots(nextFlags);
+      if (user) {
+        void persistFefoFlagsToFirestore(user.uid, nextFlags).catch(() => {
+          setToastMessage('FEFO flag updated locally, but cloud sync failed.');
+        });
+      }
+    },
+    [user]
+  );
 
   const handleCreatePurchaseOrder = useCallback(
     (params: { medicine: Medicine; targetFacility: Facility; quantity: number }) => {
-      setBatches((currentBatches) =>
-        applyProcurementOrderToBatches(currentBatches, {
-          medicineId: params.medicine.id,
-          targetFacilityId: params.targetFacility.id,
-          quantity: params.quantity,
-        })
-      );
+      const currentBatches = batchesRef.current;
+      const nextBatches = applyProcurementOrderToBatches(currentBatches, {
+        medicineId: params.medicine.id,
+        targetFacilityId: params.targetFacility.id,
+        quantity: params.quantity,
+      });
       const po = createPurchaseOrderRecord({
         medicineId: params.medicine.id,
         medicineName: params.medicine.name,
@@ -298,12 +348,23 @@ export default function App() {
         leadTimeDays: params.medicine.leadTimeDays,
         referenceDateIso: REFERENCE_DATE_ISO,
       });
+      setBatches(nextBatches);
       setPurchaseOrders((prev) => [po, ...prev]);
       setToastMessage(
         `Purchase order ${po.id} submitted for ${po.quantity} ${po.unit} of ${po.medicineName} to ${po.targetFacilityName}.`
       );
+      if (user) {
+        void persistPurchaseOrderToFirestore(
+          user.uid,
+          currentBatches,
+          nextBatches,
+          po
+        ).catch(() => {
+          setToastMessage('Purchase order recorded locally, but cloud sync failed.');
+        });
+      }
     },
-    []
+    [user]
   );
 
   const handleSimulateConsumptionSurge = useCallback(
@@ -316,24 +377,64 @@ export default function App() {
         )
       );
       setToastMessage('Updated consumption velocity and recalculated network risk.');
+      if (user) {
+        void persistBatchUpdateToFirestore(user.uid, batchId, {
+          dailyConsumptionRate: newDailyRate,
+          consumptionTrendPct: newTrendPct,
+        }).catch(() => {
+          setToastMessage('Consumption velocity updated locally, but cloud sync failed.');
+        });
+      }
     },
-    []
+    [user]
   );
 
-  const handleUpdateBatchQuantity = useCallback((batchId: string, newQty: number) => {
-    setBatches((prev) =>
-      prev.map((b) => (b.id === batchId ? { ...b, quantity: newQty } : b))
-    );
-  }, []);
+  const handleUpdateBatchQuantity = useCallback(
+    (batchId: string, newQty: number) => {
+      setBatches((prev) =>
+        prev.map((b) => (b.id === batchId ? { ...b, quantity: newQty } : b))
+      );
+      if (user) {
+        void persistBatchUpdateToFirestore(user.uid, batchId, {
+          quantity: newQty,
+        }).catch(() => {
+          setToastMessage('Stock quantity updated locally, but cloud sync failed.');
+        });
+      }
+    },
+    [user]
+  );
 
   const handleResetDemo = useCallback(() => {
+    const prevBatches = batchesRef.current;
+    const prevTransfers = transferLogRef.current;
+    const prevPos = purchaseOrdersRef.current;
+
     setBatches(SEED_BATCHES);
     setTransferLog([]);
     setPurchaseOrders([]);
     setFlaggedFefoLots([]);
     setSelectedFacilityId(null);
     setToastMessage('Restored baseline regional inventory and cleared transfer history.');
+
+    if (user) {
+      void resetWorkspaceInFirestore(user.uid, prevBatches, prevTransfers, prevPos).catch(() => {
+        setToastMessage('Workspace reset locally, but cloud sync failed.');
+      });
+    }
+  }, [user]);
+
+  const handleSignOut = useCallback(async () => {
+    setMobileMenuOpen(false);
+    await signOut(auth);
   }, []);
+
+  const getAuthToken = useCallback(async () => {
+    if (!user) {
+      throw new Error('Authentication required. Please sign in again.');
+    }
+    return user.getIdToken();
+  }, [user]);
 
   const navItems: Array<{ id: NavTab; label: string; icon: typeof LayoutGrid; count?: number }> = [
     { id: 'overview', label: 'Overview', icon: LayoutGrid },
@@ -355,6 +456,72 @@ export default function App() {
     procurement: 'Expiry & Procurement',
     intelligence: 'AI Decision Intelligence',
   };
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="flex items-center gap-3 text-sm font-medium text-slate-600">
+          <Loader2 className="w-5 h-5 text-teal-700 animate-spin" aria-hidden="true" />
+          <span>Verifying security session...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <ErrorBoundary>
+        <LoginView />
+      </ErrorBoundary>
+    );
+  }
+
+  if (workspaceLoading) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="flex items-center gap-3 text-sm font-medium text-slate-600">
+          <Loader2 className="w-5 h-5 text-teal-700 animate-spin" aria-hidden="true" />
+          <span>Loading regional inventory workspace...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (workspaceError) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white border border-slate-200 rounded-lg p-6 space-y-4">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <h1 className="text-sm font-semibold text-slate-900">Workspace Initialization Failed</h1>
+              <p className="text-xs text-slate-600 mt-1">{workspaceError}</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => void loadUserWorkspace(user)}
+              className="px-3.5 py-2 text-xs font-medium text-white bg-teal-700 rounded-md hover:bg-teal-800 cursor-pointer"
+            >
+              Retry Connection
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 rounded-md hover:bg-slate-200 cursor-pointer"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const operatorName = user.displayName?.trim() || 'Authorized Operator';
+  const operatorEmail = user.email || 'Verified Session';
+  const operatorInitials = getInitials(user.displayName, user.email);
 
   return (
     <ErrorBoundary>
@@ -409,28 +576,28 @@ export default function App() {
             })}
           </nav>
 
-          {/* Sidebar Footer: Operator Profile & Reset */}
-          <div className="p-4 border-t border-slate-200 space-y-3">
+          {/* Sidebar Footer: Authenticated Operator Profile, Reset & Sign Out */}
+          <div className="p-4 border-t border-slate-200 space-y-2.5">
             <div className="flex items-center gap-3">
-              {!avatarError ? (
+              {user.photoURL && !avatarError ? (
                 <img
-                  src="/src/assets/images/avatar_supply_director_1796803659059.jpg"
-                  alt="Dr. Samira Khan, Chief Supply Pharmacist"
+                  src={user.photoURL}
+                  alt={operatorName}
                   referrerPolicy="no-referrer"
                   onError={() => setAvatarError(true)}
                   className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
                 />
               ) : (
                 <div className="w-9 h-9 rounded-full bg-teal-700 text-white text-xs font-semibold flex items-center justify-center shrink-0">
-                  SK
+                  {operatorInitials}
                 </div>
               )}
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-slate-900 truncate">
-                  Dr. Samira Khan
+                  {operatorName}
                 </div>
                 <div className="text-[11px] text-slate-500 truncate">
-                  Chief Supply Pharmacist
+                  {operatorEmail}
                 </div>
               </div>
             </div>
@@ -438,10 +605,19 @@ export default function App() {
             <button
               type="button"
               onClick={handleResetDemo}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-50 border border-slate-200 rounded-md hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-50 border border-slate-200 rounded-md hover:bg-slate-100 hover:text-slate-900 transition-colors whitespace-nowrap cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
               Reset Simulation Data
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-red-50 hover:text-red-700 hover:border-red-200 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+              Sign Out
             </button>
           </div>
         </aside>
@@ -505,6 +681,25 @@ export default function App() {
                   );
                 })}
               </nav>
+
+              <div className="p-4 border-t border-slate-200 space-y-2.5">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-900 truncate">
+                    {operatorName}
+                  </div>
+                  <div className="text-[11px] text-slate-500 truncate">
+                    {operatorEmail}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-red-50 hover:text-red-700 hover:border-red-200 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                  Sign Out
+                </button>
+              </div>
             </aside>
           </div>
         )}
@@ -633,6 +828,7 @@ export default function App() {
                 proposals={proposals}
                 procurementPlan={procurementPlan}
                 onNavigateTab={setActiveTab}
+                getAuthToken={getAuthToken}
               />
             )}
           </main>

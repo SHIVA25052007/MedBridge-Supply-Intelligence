@@ -1,0 +1,315 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedEmail() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedEmail() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'shivaprasad.m4986@gmail.com'
+      );
+    }
+
+    function isWorkspaceOwner(workspaceId) {
+      return isVerifiedEmail() &&
+        exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+        get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid;
+    }
+
+    function isWorkspaceOwnerAfter(workspaceId) {
+      return isVerifiedEmail() &&
+        existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+        getAfter(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'photoUrl', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && data.uid.size() <= 128 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 256 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 160 &&
+        (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 512)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminMember(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'grantedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedAt']) &&
+        data.uid is string && data.uid == userId && data.uid.size() <= 128 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 256 &&
+        data.grantedAt is timestamp;
+    }
+
+    function isValidWorkspace(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'flaggedFefoLots', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'name', 'flaggedFefoLots', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.flaggedFefoLots is list && data.flaggedFefoLots.size() <= 50 &&
+        (data.flaggedFefoLots.size() == 0 || (data.flaggedFefoLots[0] is string && data.flaggedFefoLots[0].size() <= 128)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBatch(data) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'facilityId', 'medicineId', 'lotNumber',
+        'quantity', 'dailyConsumptionRate', 'consumptionTrendPct',
+        'expiryDate', 'incomingOrderQty', 'createdAt', 'updatedAt'
+      ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'facilityId', 'medicineId', 'lotNumber',
+          'quantity', 'dailyConsumptionRate', 'consumptionTrendPct',
+          'expiryDate', 'incomingOrderQty', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.ownerId) &&
+        isValidId(data.facilityId) && data.facilityId.size() <= 64 &&
+        isValidId(data.medicineId) && data.medicineId.size() <= 64 &&
+        data.lotNumber is string && data.lotNumber.size() >= 1 && data.lotNumber.size() <= 64 &&
+        data.quantity is number && data.quantity >= 0 && data.quantity <= 1000000 &&
+        data.dailyConsumptionRate is number && data.dailyConsumptionRate >= 0 && data.dailyConsumptionRate <= 100000 &&
+        data.consumptionTrendPct is number && data.consumptionTrendPct >= -50 && data.consumptionTrendPct <= 200 &&
+        data.expiryDate is string && data.expiryDate.size() == 10 && data.expiryDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.incomingOrderQty is number && data.incomingOrderQty >= 0 && data.incomingOrderQty <= 1000000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTransfer(data) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'medicineId', 'medicineName', 'unit',
+        'fromFacilityId', 'fromFacilityName', 'toFacilityId', 'toFacilityName',
+        'quantity', 'lotNumber', 'status', 'estimatedSavingsUsd', 'notes',
+        'createdAt', 'updatedAt'
+      ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'proposalId', 'medicineId', 'medicineName', 'unit',
+          'fromFacilityId', 'fromFacilityName', 'toFacilityId', 'toFacilityName',
+          'quantity', 'lotNumber', 'status', 'estimatedSavingsUsd', 'notes',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.ownerId) &&
+        (!('proposalId' in data) || (data.proposalId is string && data.proposalId.size() <= 128)) &&
+        data.medicineId is string && data.medicineId.size() >= 1 && data.medicineId.size() <= 64 &&
+        data.medicineName is string && data.medicineName.size() >= 1 && data.medicineName.size() <= 160 &&
+        data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 40 &&
+        data.fromFacilityId is string && data.fromFacilityId.size() >= 1 && data.fromFacilityId.size() <= 64 &&
+        data.fromFacilityName is string && data.fromFacilityName.size() >= 1 && data.fromFacilityName.size() <= 160 &&
+        data.toFacilityId is string && data.toFacilityId.size() >= 1 && data.toFacilityId.size() <= 64 &&
+        data.toFacilityName is string && data.toFacilityName.size() >= 1 && data.toFacilityName.size() <= 160 &&
+        data.fromFacilityId != data.toFacilityId &&
+        data.quantity is number && data.quantity > 0 && data.quantity <= 1000000 &&
+        data.lotNumber is string && data.lotNumber.size() >= 1 && data.lotNumber.size() <= 64 &&
+        data.status in ['Dispatched', 'Delivered'] &&
+        data.estimatedSavingsUsd is number && data.estimatedSavingsUsd >= 0 && data.estimatedSavingsUsd <= 10000000 &&
+        data.notes is string && data.notes.size() <= 500 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPurchaseOrder(data) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'medicineId', 'medicineName', 'unit',
+        'targetFacilityId', 'targetFacilityName', 'quantity',
+        'estimatedCostUsd', 'leadTimeDays', 'expectedArrivalDate',
+        'status', 'createdAt', 'updatedAt'
+      ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'medicineId', 'medicineName', 'unit',
+          'targetFacilityId', 'targetFacilityName', 'quantity',
+          'estimatedCostUsd', 'leadTimeDays', 'expectedArrivalDate',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.ownerId) &&
+        data.medicineId is string && data.medicineId.size() >= 1 && data.medicineId.size() <= 64 &&
+        data.medicineName is string && data.medicineName.size() >= 1 && data.medicineName.size() <= 160 &&
+        data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 40 &&
+        data.targetFacilityId is string && data.targetFacilityId.size() >= 1 && data.targetFacilityId.size() <= 64 &&
+        data.targetFacilityName is string && data.targetFacilityName.size() >= 1 && data.targetFacilityName.size() <= 160 &&
+        data.quantity is number && data.quantity > 0 && data.quantity <= 1000000 &&
+        data.estimatedCostUsd is number && data.estimatedCostUsd >= 0 && data.estimatedCostUsd <= 10000000 &&
+        data.leadTimeDays is number && data.leadTimeDays >= 0 && data.leadTimeDays <= 365 &&
+        data.expectedArrivalDate is string && data.expectedArrivalDate.size() == 10 && data.expectedArrivalDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.status in ['Submitted', 'In Transit'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Users collection: strict PII isolation (owner or admin only)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoUrl', 'updatedAt']);
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Admins collection: read/write strictly gated
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) &&
+        isAdmin() &&
+        isValidAdminMember(incoming(), userId) &&
+        incoming().grantedAt == request.time;
+      allow update, delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Workspaces collection
+    match /workspaces/{workspaceId} {
+      allow get: if isValidId(workspaceId) && (
+        isOwner(workspaceId) ||
+        (isVerifiedEmail() && resource != null && existing().ownerId == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if isVerifiedEmail() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(workspaceId) &&
+        isVerifiedEmail() &&
+        isValidWorkspace(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(workspaceId) &&
+        isVerifiedEmail() &&
+        isValidWorkspace(incoming()) &&
+        (existing().ownerId == request.auth.uid || isAdmin()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'flaggedFefoLots', 'updatedAt']);
+      allow delete: if isValidId(workspaceId) &&
+        isVerifiedEmail() &&
+        (existing().ownerId == request.auth.uid || isAdmin());
+
+      // Master-gated subcollection: Inventory Batches
+      match /batches/{batchId} {
+        allow get: if isValidId(workspaceId) && isValidId(batchId) && (isWorkspaceOwner(workspaceId) || isAdmin());
+        allow list: if isValidId(workspaceId) && isVerifiedEmail() && (resource.data.ownerId == request.auth.uid || isAdmin());
+        allow create: if isValidId(workspaceId) &&
+          isValidId(batchId) &&
+          isVerifiedEmail() &&
+          isValidBatch(incoming()) &&
+          incoming().id == batchId &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isWorkspaceOwner(workspaceId) || isWorkspaceOwnerAfter(workspaceId));
+        allow update: if isValidId(workspaceId) &&
+          isValidId(batchId) &&
+          isValidBatch(incoming()) &&
+          (isWorkspaceOwner(workspaceId) || isAdmin()) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'quantity', 'dailyConsumptionRate', 'consumptionTrendPct', 'incomingOrderQty', 'updatedAt'
+            ])
+          );
+        allow delete: if isValidId(workspaceId) && isValidId(batchId) && (isWorkspaceOwner(workspaceId) || isAdmin());
+      }
+
+      // Master-gated subcollection: Transfer Records (with terminal state locking on Delivered)
+      match /transfers/{transferId} {
+        allow get: if isValidId(workspaceId) && isValidId(transferId) && (isWorkspaceOwner(workspaceId) || isAdmin());
+        allow list: if isValidId(workspaceId) && isVerifiedEmail() && (resource.data.ownerId == request.auth.uid || isAdmin());
+        allow create: if isValidId(workspaceId) &&
+          isValidId(transferId) &&
+          isWorkspaceOwner(workspaceId) &&
+          isValidTransfer(incoming()) &&
+          incoming().id == transferId &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().status == 'Dispatched' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(workspaceId) &&
+          isValidId(transferId) &&
+          isValidTransfer(incoming()) &&
+          (isWorkspaceOwner(workspaceId) || isAdmin()) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (
+              existing().status == 'Dispatched' &&
+              incoming().status == 'Delivered' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(workspaceId) && isValidId(transferId) && (isWorkspaceOwner(workspaceId) || isAdmin());
+      }
+
+      // Master-gated subcollection: Purchase Orders
+      match /purchaseOrders/{poId} {
+        allow get: if isValidId(workspaceId) && isValidId(poId) && (isWorkspaceOwner(workspaceId) || isAdmin());
+        allow list: if isValidId(workspaceId) && isVerifiedEmail() && (resource.data.ownerId == request.auth.uid || isAdmin());
+        allow create: if isValidId(workspaceId) &&
+          isValidId(poId) &&
+          isWorkspaceOwner(workspaceId) &&
+          isValidPurchaseOrder(incoming()) &&
+          incoming().id == poId &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(workspaceId) &&
+          isValidId(poId) &&
+          isValidPurchaseOrder(incoming()) &&
+          (isWorkspaceOwner(workspaceId) || isAdmin()) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          );
+        allow delete: if isValidId(workspaceId) && isValidId(poId) && (isWorkspaceOwner(workspaceId) || isAdmin());
+      }
+    }
+  }
+}

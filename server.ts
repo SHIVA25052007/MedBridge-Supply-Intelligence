@@ -3,6 +3,8 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { getApp, getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { cosineSimilarity } from './src/utils/supplyIntelligence.ts';
 import {
@@ -19,6 +21,86 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
+
+// Initialize Firebase Admin solely for stateless ID token verification (requires no IAM)
+function getFirebaseProjectId(): string | null {
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (!fs.existsSync(cfgPath)) return null;
+    const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+    if (
+      typeof raw.projectId === 'string' &&
+      raw.projectId.trim() &&
+      raw.projectId !== 'remixed-project-id'
+    ) {
+      return raw.projectId.trim();
+    }
+  } catch {
+    // Ignore parse error; auth middleware rejects tokens if unconfigured
+  }
+  return null;
+}
+
+const firebaseProjectId = getFirebaseProjectId();
+const adminApp = firebaseProjectId
+  ? getApps().length
+    ? getApp()
+    : initializeApp({ projectId: firebaseProjectId })
+  : null;
+
+interface AuthenticatedRequest extends express.Request {
+  authUid?: string;
+}
+
+async function requireFirebaseAuth(
+  req: AuthenticatedRequest,
+  res: express.Response,
+  next: express.NextFunction
+): Promise<void> {
+  if (!adminApp) {
+    res.status(503).json({
+      error: 'Authentication verifier is not configured.',
+      code: 'AUTH_NOT_CONFIGURED',
+    });
+    return;
+  }
+
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    res.status(401).json({
+      error: 'Authentication required. Please sign in to use AI intelligence features.',
+      code: 'UNAUTHORIZED',
+    });
+    return;
+  }
+
+  const idToken = authHeader.slice('Bearer '.length).trim();
+  if (!idToken) {
+    res.status(401).json({
+      error: 'Missing bearer identity token.',
+      code: 'UNAUTHORIZED',
+    });
+    return;
+  }
+
+  try {
+    const decoded = await getAdminAuth(adminApp).verifyIdToken(idToken);
+    if (!decoded.email_verified) {
+      res.status(403).json({
+        error: 'Verified email address required to access AI endpoints.',
+        code: 'EMAIL_NOT_VERIFIED',
+      });
+      return;
+    }
+    req.authUid = decoded.uid;
+    next();
+  } catch {
+    res.status(401).json({
+      error: 'Invalid or expired session token. Please sign in again.',
+      code: 'INVALID_TOKEN',
+    });
+  }
+}
 
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -120,8 +202,8 @@ function setCachedEmbedding(key: string, vector: number[]): void {
   catalogEmbeddingCache.set(key, vector);
 }
 
-// Bounded sliding-window rate limiter per IP for AI routes (60 requests / minute, max 2000 tracked IPs)
-const MAX_RATE_LIMIT_IPS = 2000;
+// Bounded sliding-window rate limiter per user/IP for AI routes (60 requests / minute)
+const MAX_RATE_LIMIT_KEYS = 2000;
 const aiRateWindow = new Map<string, { count: number; resetAt: number }>();
 
 function pruneRateLimitStore(now: number): void {
@@ -130,7 +212,7 @@ function pruneRateLimitStore(now: number): void {
       aiRateWindow.delete(key);
     }
   }
-  while (aiRateWindow.size >= MAX_RATE_LIMIT_IPS) {
+  while (aiRateWindow.size >= MAX_RATE_LIMIT_KEYS) {
     const oldestKey = aiRateWindow.keys().next().value;
     if (oldestKey === undefined) break;
     aiRateWindow.delete(oldestKey);
@@ -138,19 +220,19 @@ function pruneRateLimitStore(now: number): void {
 }
 
 function checkAiRateLimit(
-  req: express.Request,
+  req: AuthenticatedRequest,
   res: express.Response,
   next: express.NextFunction
 ): void {
-  const ip = req.ip || 'local';
+  const key = req.authUid || req.ip || 'local';
   const now = Date.now();
-  const entry = aiRateWindow.get(ip);
+  const entry = aiRateWindow.get(key);
 
   if (!entry || now > entry.resetAt) {
-    if (aiRateWindow.size >= MAX_RATE_LIMIT_IPS) {
+    if (aiRateWindow.size >= MAX_RATE_LIMIT_KEYS) {
       pruneRateLimitStore(now);
     }
-    aiRateWindow.set(ip, { count: 1, resetAt: now + 60_000 });
+    aiRateWindow.set(key, { count: 1, resetAt: now + 60_000 });
     next();
     return;
   }
@@ -186,7 +268,7 @@ app.use('/api', (_req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');
   next();
 });
-app.use('/api/ai', checkAiRateLimit);
+app.use('/api/ai', requireFirebaseAuth, checkAiRateLimit);
 
 // 1. Smart Search & Match using gemini-embedding-2 + cosine similarity
 app.post('/api/ai/embed-search', async (req, res) => {
