@@ -1,0 +1,6 @@
+{
+  "name": "MedBridge Supply Intelligence",
+  "description": "AI-powered healthcare supply intelligence platform that predicts essential medicine stockouts, minimizes expiry wastage, and coordinates inter-facility redistribution.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
