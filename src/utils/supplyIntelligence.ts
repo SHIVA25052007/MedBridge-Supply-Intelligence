@@ -630,3 +630,95 @@ export function cosineSimilarity(vecA: number[], vecB: number[]): number {
   const denom = Math.sqrt(normA) * Math.sqrt(normB);
   return denom === 0 ? 0 : Number((dot / denom).toFixed(4));
 }
+
+export function buildNetworkChatContext(params: {
+  referenceDateIso: string;
+  facilities: Facility[];
+  medicines: Medicine[];
+  analyses: FacilityMedicineAnalysis[];
+  proposals: RedistributionProposal[];
+  procurementPlan: ProcurementRecommendation[];
+  summary: NetworkSummaryMetrics;
+  transferCount: number;
+  purchaseOrderCount: number;
+}) {
+  return {
+    referenceDateIso: params.referenceDateIso,
+    summaryMetrics: {
+      ...params.summary,
+      dispatchedTransfersCount: params.transferCount,
+      submittedPurchaseOrdersCount: params.purchaseOrderCount,
+    },
+    facilities: params.facilities.map((f) => ({
+      id: f.id,
+      shortCode: f.shortCode,
+      name: f.name,
+      type: f.type,
+      region: f.region,
+      coldChainCertified: f.coldChainCertified,
+      contactLead: f.contactLead,
+    })),
+    medicines: params.medicines.map((m) => ({
+      id: m.id,
+      name: m.name,
+      sku: m.sku,
+      unit: m.unit,
+      coldChainRequired: m.coldChainRequired,
+      leadTimeDays: m.leadTimeDays,
+      safetyBufferDays: m.safetyBufferDays,
+    })),
+    criticalAndWarningStock: params.analyses
+      .filter((a) => a.stockStatus === 'critical' || a.stockStatus === 'warning')
+      .map((a) => ({
+        facility: a.facilityName,
+        medicine: a.medicineName,
+        lotNumber: a.lotNumber,
+        quantity: a.quantity,
+        unit: a.unit,
+        dailyBurn: a.effectiveDailyBurn,
+        daysOfSupply: a.daysOfSupply,
+        projectedStockoutDate: a.projectedStockoutDate,
+        stockStatus: a.stockStatus,
+      })),
+    expiryWastageRisks: params.analyses
+      .filter((a) => a.projectedExpiryWastageUnits > 0)
+      .map((a) => ({
+        facility: a.facilityName,
+        medicine: a.medicineName,
+        lotNumber: a.lotNumber,
+        quantity: a.quantity,
+        daysToExpiry: a.daysToExpiry,
+        expiryDate: a.expiryDate,
+        projectedWastageUnits: a.projectedExpiryWastageUnits,
+        wastageValueUsd: a.wastageValueUsd,
+      })),
+    redistributionProposals: params.proposals.slice(0, 10).map((p) => ({
+      id: p.id,
+      priority: p.priority,
+      medicine: p.medicineName,
+      fromFacility: p.fromFacilityName,
+      toFacility: p.toFacilityName,
+      recommendedQty: p.recommendedQty,
+      unit: p.unit,
+      recipientDaysBefore: p.recipientDaysOfSupply,
+      recipientDaysAfter: p.recipientDaysAfterTransfer,
+      unitsSavedFromExpiry: p.unitsSavedFromExpiry,
+      estimatedSavingsUsd: p.estimatedSavingsUsd,
+      distanceKm: p.distanceKm,
+      estimatedTransitHours: p.estimatedTransitHours,
+    })),
+    procurementPlan: params.procurementPlan.map((p) => ({
+      medicine: p.medicineName,
+      urgency: p.urgency,
+      affectedFacilitiesCount: p.affectedFacilitiesCount,
+      netNetworkDaysOfSupply: p.netNetworkDaysOfSupply,
+      recommendedOrderQty: p.recommendedOrderQty,
+      unit: p.unit,
+      orderByDate: p.orderByDate,
+      estimatedCostUsd: p.estimatedCostUsd,
+      leadTimeDays: p.leadTimeDays,
+      rationale: p.rationale,
+    })),
+  };
+}
+

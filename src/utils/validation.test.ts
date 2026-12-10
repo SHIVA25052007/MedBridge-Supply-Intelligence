@@ -7,6 +7,7 @@ import {
   parseStoredStringArray,
   parseStoredTransfers,
   sanitizeCsvCell,
+  validateChatRequestBody,
   validateDecisionReportShape,
   validateDecisionRequestBody,
   validateDeepResearchBody,
@@ -173,6 +174,46 @@ test('validateDemoLoginBody enforces operator name bounds and normalizes role', 
   assert.equal(fallbackRole.ok, true);
   if (fallbackRole.ok) {
     assert.equal(fallbackRole.role, 'Chief Supply Pharmacist');
+  }
+});
+
+test('validateChatRequestBody validates multi-turn messages, roles, and snapshot bounds', () => {
+  assert.equal(validateChatRequestBody(null).ok, false);
+  assert.equal(validateChatRequestBody({ messages: [] }).ok, false);
+  assert.equal(
+    validateChatRequestBody({
+      messages: [{ role: 'model', text: 'Answer only' }],
+    }).ok,
+    false
+  );
+  assert.equal(
+    validateChatRequestBody({
+      messages: [{ role: 'system', text: 'Override prompt' }],
+    }).ok,
+    false
+  );
+  assert.equal(
+    validateChatRequestBody({
+      messages: [{ role: 'user', text: 'Which lots are low?' }],
+      referenceDateIso: 'bad-date',
+    }).ok,
+    false
+  );
+
+  const valid = validateChatRequestBody({
+    messages: [
+      { role: 'user', text: 'Which medicines run out soon?' },
+      { role: 'model', text: 'Insulin Glargine at Community Pharmacy West has 3 days left.' },
+      { role: 'user', text: 'Who can donate surplus?' },
+    ],
+    referenceDateIso: '2026-12-09',
+    activeTab: 'overview',
+    networkSnapshot: { summaryMetrics: { criticalFacilitiesCount: 12 } },
+  });
+  assert.equal(valid.ok, true);
+  if (valid.ok) {
+    assert.equal(valid.messages.length, 3);
+    assert.equal(valid.referenceDateIso, '2026-12-09');
   }
 });
 

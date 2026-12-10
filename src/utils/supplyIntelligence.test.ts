@@ -5,6 +5,7 @@ import {
   analyzeInventoryBatches,
   applyProcurementOrderToBatches,
   applyTransferToBatches,
+  buildNetworkChatContext,
   computeEffectiveDailyBurn,
   computeFacilityDistanceKm,
   computeNetworkSummaryMetrics,
@@ -369,4 +370,48 @@ test('buildSeedBatchesForDate shifts batch expiry dates symmetrically and preser
     );
     assert.equal(shiftedProposals.length, baseProposals.length);
   }
+});
+
+test('buildNetworkChatContext packages live risks, proposals, and transfer counts accurately', () => {
+  const analyses = analyzeInventoryBatches(
+    SEED_FACILITIES,
+    SEED_MEDICINES,
+    SEED_BATCHES,
+    REFERENCE_DATE_ISO
+  );
+  const proposals = generateRedistributionProposals(
+    SEED_FACILITIES,
+    SEED_MEDICINES,
+    SEED_BATCHES,
+    REFERENCE_DATE_ISO,
+    analyses
+  );
+  const procurementPlan = generateProcurementPlan(
+    SEED_FACILITIES,
+    SEED_MEDICINES,
+    SEED_BATCHES,
+    proposals,
+    REFERENCE_DATE_ISO,
+    analyses
+  );
+  const summary = computeNetworkSummaryMetrics(analyses, proposals, procurementPlan);
+
+  const ctx = buildNetworkChatContext({
+    referenceDateIso: REFERENCE_DATE_ISO,
+    facilities: SEED_FACILITIES,
+    medicines: SEED_MEDICINES,
+    analyses,
+    proposals,
+    procurementPlan,
+    summary,
+    transferCount: 2,
+    purchaseOrderCount: 1,
+  });
+
+  assert.equal(ctx.referenceDateIso, REFERENCE_DATE_ISO);
+  assert.equal(ctx.facilities.length, 5);
+  assert.equal(ctx.summaryMetrics.dispatchedTransfersCount, 2);
+  assert.equal(ctx.summaryMetrics.submittedPurchaseOrdersCount, 1);
+  assert.ok(ctx.criticalAndWarningStock.length > 0);
+  assert.ok(ctx.redistributionProposals.length > 0);
 });

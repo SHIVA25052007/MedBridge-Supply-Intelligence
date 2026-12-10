@@ -397,3 +397,95 @@ export function validateDemoLoginBody(body: unknown):
   };
 }
 
+export interface ChatMessageInput {
+  role: 'user' | 'model';
+  text: string;
+}
+
+export function validateChatRequestBody(body: unknown):
+  | {
+      ok: true;
+      messages: ChatMessageInput[];
+      referenceDateIso?: string;
+      activeTab?: string;
+      serializedSnapshot: string;
+    }
+  | { ok: false; error: string } {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: false, error: 'Request body must be a JSON object.' };
+  }
+
+  const record = body as Record<string, unknown>;
+  if (!Array.isArray(record.messages) || record.messages.length === 0) {
+    return { ok: false, error: 'Provide at least one message to send.' };
+  }
+  if (record.messages.length > 24) {
+    return {
+      ok: false,
+      error: 'Conversation history cannot exceed 24 messages per request.',
+    };
+  }
+
+  const messages: ChatMessageInput[] = [];
+  for (const raw of record.messages) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { ok: false, error: 'Each chat message must be an object.' };
+    }
+    const msg = raw as Record<string, unknown>;
+    if (msg.role !== 'user' && msg.role !== 'model') {
+      return { ok: false, error: 'Message role must be "user" or "model".' };
+    }
+    if (typeof msg.text !== 'string' || !msg.text.trim()) {
+      return { ok: false, error: 'Message text cannot be empty.' };
+    }
+    const text = msg.text.trim();
+    if (text.length > 4000) {
+      return { ok: false, error: 'Each message must not exceed 4000 characters.' };
+    }
+    messages.push({ role: msg.role, text });
+  }
+
+  if (messages[messages.length - 1].role !== 'user') {
+    return { ok: false, error: 'The latest message must come from the user.' };
+  }
+
+  let referenceDateIso: string | undefined;
+  if (record.referenceDateIso !== undefined) {
+    if (
+      typeof record.referenceDateIso !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(record.referenceDateIso)
+    ) {
+      return { ok: false, error: 'referenceDateIso must be a YYYY-MM-DD date string.' };
+    }
+    referenceDateIso = record.referenceDateIso;
+  }
+
+  const activeTab =
+    typeof record.activeTab === 'string' && record.activeTab.trim()
+      ? record.activeTab.trim().slice(0, 64)
+      : undefined;
+
+  if (
+    record.networkSnapshot !== undefined &&
+    (typeof record.networkSnapshot !== 'object' ||
+      record.networkSnapshot === null ||
+      Array.isArray(record.networkSnapshot))
+  ) {
+    return { ok: false, error: 'networkSnapshot must be a JSON object.' };
+  }
+
+  const serializedSnapshot = JSON.stringify(record.networkSnapshot ?? {}, null, 2);
+  if (serializedSnapshot.length > 100_000) {
+    return { ok: false, error: 'Network snapshot payload exceeds maximum size.' };
+  }
+
+  return {
+    ok: true,
+    messages,
+    referenceDateIso,
+    activeTab,
+    serializedSnapshot,
+  };
+}
+
+

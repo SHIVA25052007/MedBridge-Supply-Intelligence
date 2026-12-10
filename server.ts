@@ -8,6 +8,7 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { cosineSimilarity } from './src/utils/supplyIntelligence.ts';
 import {
   isSafeHttpUrl,
+  validateChatRequestBody,
   validateDecisionReportShape,
   validateDecisionRequestBody,
   validateDeepResearchBody,
@@ -413,6 +414,90 @@ app.post('/api/ai/embed-search', async (req, res) => {
       code: formatted.code,
       requiresPaidKey: formatted.requiresPaidKey,
     });
+  }
+});
+
+// 1b. Conversational Supply Assistant Bot using gemini-4-hydrogen with SSE streaming
+app.post('/api/ai/chat', async (req: AuthenticatedRequest, res) => {
+  let headersSent = false;
+  let clientClosed = false;
+
+  req.on('close', () => {
+    clientClosed = true;
+  });
+
+  try {
+    const validated = validateChatRequestBody(req.body);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
+      return;
+    }
+
+    const { messages, referenceDateIso, activeTab, serializedSnapshot } = validated;
+    const ai = getAiClient();
+
+    const systemInstruction = [
+      'You are the MedBridge AI Supply Assistant, supporting healthcare supply pharmacists and regional logistics coordinators.',
+      'Answer concisely, clearly, and quantitatively using ONLY the live network snapshot provided below.',
+      'Never fabricate facility names, lot numbers, stock quantities, expiry dates, or savings figures that are not present in the snapshot.',
+      'When recommending transfers or purchase orders, verify cold-chain compatibility (2-8C facilities only for cold-chain medicines), highlight exact units and days of supply, and keep responses scannable with short bullet points.',
+      referenceDateIso ? `Current Planning Reference Date: ${referenceDateIso}` : '',
+      activeTab ? `Operator Active Screen: ${activeTab}` : '',
+      req.operator
+        ? `Signed-In Operator: ${req.operator.displayName} (${req.operator.role})`
+        : '',
+      `Live Network Snapshot (JSON):\n${serializedSnapshot}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const stream = await ai.models.generateContentStream({
+      model: 'gemini-4-hydrogen',
+      contents: messages.map((m) => ({
+        role: m.role,
+        parts: [{ text: m.text }],
+      })),
+      config: {
+        systemInstruction,
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.LOW,
+        },
+      },
+    });
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders();
+    headersSent = true;
+
+    for await (const chunk of stream) {
+      if (clientClosed) break;
+      const delta = chunk.text;
+      if (delta) {
+        res.write(`data: ${JSON.stringify({ delta })}\n\n`);
+      }
+    }
+
+    if (!clientClosed) {
+      res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+      res.end();
+    }
+  } catch (error) {
+    const formatted = formatGeminiError(error);
+    if (!headersSent) {
+      res.status(formatted.status).json({
+        error: formatted.message,
+        code: formatted.code,
+        requiresPaidKey: formatted.requiresPaidKey,
+      });
+    } else if (!clientClosed) {
+      res.write(
+        `data: ${JSON.stringify({ error: formatted.message, code: formatted.code })}\n\n`
+      );
+      res.end();
+    }
   }
 });
 

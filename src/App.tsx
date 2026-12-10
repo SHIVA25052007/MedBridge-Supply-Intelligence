@@ -53,6 +53,7 @@ import { AiIntelligenceView } from './components/AiIntelligenceView';
 import { TransferModal } from './components/TransferModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginView, type DemoSession } from './components/LoginView';
+import { SupplyAssistantBot } from './components/SupplyAssistantBot';
 
 type NavTab = 'overview' | 'matrix' | 'redistribution' | 'procurement' | 'intelligence';
 
@@ -695,7 +696,7 @@ export default function App() {
         {/* Main Content Shell */}
         <div className="flex-1 flex flex-col min-w-0">
           {/* Top Context Bar */}
-          <header className="min-h-14 py-2 bg-white border-b border-slate-200 px-4 sm:px-6 flex flex-wrap items-center justify-between gap-2.5 sm:gap-4 sticky top-0 z-30">
+          <header className="min-h-14 py-2 bg-white border-b border-slate-200 px-4 sm:px-6 flex flex-wrap items-center justify-between gap-2.5 sm:gap-4 relative lg:sticky lg:top-0 z-30">
             <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
@@ -857,6 +858,25 @@ export default function App() {
           initialProposal={modalProposal}
           onClose={() => setModalOpen(false)}
           onSubmit={executeTransfer}
+        />
+
+        <SupplyAssistantBot
+          referenceDateIso={referenceDateIso}
+          activeTab={activeTab}
+          facilities={SEED_FACILITIES}
+          medicines={SEED_MEDICINES}
+          analyses={analyses}
+          proposals={proposals}
+          procurementPlan={procurementPlan}
+          summary={summary}
+          transferCount={transferLog.length}
+          purchaseOrderCount={purchaseOrders.length}
+          getAuthToken={getAuthToken}
+          onNavigateTab={setActiveTab}
+          onOpenNewTransferModal={() => {
+            setModalProposal(null);
+            setModalOpen(true);
+          }}
         />
       </div>
     </ErrorBoundary>
